@@ -15,7 +15,13 @@
    • CPAuth.log(action, {text, item, qty, loc, ref})  → one line in the activity history
    • CPAuth.switchUser() / CPAuth.signOut()
    • The header gets a "👤 Name · Role" button with Switch user / Sign out.
-   BUILD 2026-11-17a
+   • CPAuth.idToken()       → fresh sign-in token (send it to our Apps Script relays)
+   • CPAuth.rest(path)      → REST URL of packstation DB path, signed in (await it)
+   • CPAuth.INV             → 'packstation/inv' — CPH Inventory data (moved from calipoke-inventory)
+   • The database is locked: nothing can be read or written before sign-in.
+     New people: an admin adds them in Calipoke Admin (an invite) — their profile is
+     made on their first sign-in.
+   BUILD 2026-11-25a
    ============================================================ */
 (function(){
   'use strict';
@@ -115,23 +121,28 @@
   }
 
   /* ---------- session ---------- */
+  const emailKey=e=>String(e||'').trim().toLowerCase().split('.').join(',');
   async function loadProfile(fbUser){
     const snap=await state.db.ref(ROOT+'/users/'+fbUser.uid).once('value'); let p=snap.val();
-    if(!p){ /* first-ever account: if no users exist at all, this one becomes admin (bootstrap) */
-      const any=await state.db.ref(ROOT+'/users').limitToFirst(1).once('value');
-      if(!any.exists()){ p={email:fbUser.email,name:fbUser.email.split('@')[0],role:'admin',active:true,createdAt:Date.now(),bootstrap:true}; await state.db.ref(ROOT+'/users/'+fbUser.uid).set(p); }
-      else return null;
+    if(!p){ /* no profile yet: an admin may have left an invite for this e-mail */
+      const em=String(fbUser.email||'').trim().toLowerCase(); if(!em) return null;
+      let inv=null; try{ inv=(await state.db.ref(ROOT+'/invites/'+emailKey(em)).once('value')).val(); }catch(e){ inv=null; }
+      if(!inv||!ROLES[inv.role]) return null;
+      p={email:em,name:inv.name||em.split('@')[0],role:inv.role,active:true,createdAt:Date.now(),createdBy:inv.by||'invite'};
+      await state.db.ref(ROOT+'/users/'+fbUser.uid).set(p);
+      try{ await state.db.ref(ROOT+'/invites/'+emailKey(em)).remove(); }catch(e){}
     }
     return p;
   }
   async function onAuth(fbUser){
     if(!fbUser){ state.user=null; renderHeader(); showGate(); return; }
-    let p=null; try{ p=await loadProfile(fbUser); }catch(e){ showGate('Could not read your profile: '+(e.message||e)); return; }
+    let p=null; try{ p=await loadProfile(fbUser); }catch(e){ const pd=/permission/i.test(String(e&&(e.code||e.message)||e)); if(!pd){ showGate('Could not read your profile: '+(e.message||e)); return; } p=null; }
     if(!p){ await state.auth.signOut(); showGate('This e-mail has no Calipoke profile yet — ask an admin to add you in Calipoke Admin.'); return; }
     if(p.active===false){ await state.auth.signOut(); showGate('This account is disabled. Ask an admin.'); return; }
     state.user={uid:fbUser.uid,email:fbUser.email,name:p.name||fbUser.email.split('@')[0],role:ROLES[p.role]?p.role:'packer',roleLabel:ROLES[ROLES[p.role]?p.role:'packer']};
+    if(!state.overridesLoaded) await loadOverrides();
     hideGate(); renderHeader();
-    try{ state.db.ref(ROOT+'/users/'+fbUser.uid).update({lastLogin:Date.now(),lastApp:state.app}); }catch(e){}
+    try{ state.db.ref(ROOT+'/users/'+fbUser.uid).update({lastLogin:Date.now(),lastApp:state.app}).catch(()=>{}); }catch(e){}
     if(!state.ready){ state.ready=true; log('sign_in',{text:'opened '+state.app}); if(state.onReady) state.onReady(state.user); }
     else { log('sign_in',{text:'switched user in '+state.app}); if(state.onSwitch) state.onSwitch(state.user); else location.reload(); }
   }
@@ -151,10 +162,11 @@
   /* ---------- init ---------- */
   async function init(opts){ opts=opts||{}; state.app=opts.app||'app'; state.onReady=opts.onReady||null; state.onSwitch=opts.onSwitch||null; state.header=opts.header||null;
     await ensureSdk(); state.fbApp=fbAppFor(AUTH_CONFIG); state.auth=state.fbApp.auth(); state.db=state.fbApp.database();
-    await loadOverrides();
     state.auth.onAuthStateChanged(onAuth);
   }
   function denied(host,what){ injectCss(); const el=typeof host==='string'?document.querySelector(host):host; if(el) el.innerHTML='<div class="cpa-denied"><div style="font-size:40px">🔒</div><h2>No access</h2><p>Your role ('+esc(state.user?state.user.roleLabel:'—')+') does not include <b>'+esc(what||'this part')+'</b>. Ask an admin if you need it.</p></div>'; }
 
-  window.CPAuth={init,can,log,signOut,switchUser,denied,ROLES,ACCESS,get user(){ return state.user; },get isAdmin(){ return !!state.user&&state.user.role==='admin'; },get db(){ return state.db; },get auth(){ return state.auth; },get fbApp(){ return state.fbApp; },ROOT,AUTH_CONFIG,renderHeader};
+  async function idToken(force){ const u=state.auth&&state.auth.currentUser; if(!u) throw new Error('not signed in'); return u.getIdToken(!!force); }
+  async function rest(path){ return AUTH_CONFIG.databaseURL+'/'+String(path).replace(/^\/+/,'')+'.json?auth='+encodeURIComponent(await idToken()); }
+  window.CPAuth={init,idToken,rest,INV:ROOT+'/inv',emailKey,can,log,signOut,switchUser,denied,ROLES,ACCESS,get user(){ return state.user; },get isAdmin(){ return !!state.user&&state.user.role==='admin'; },get db(){ return state.db; },get auth(){ return state.auth; },get fbApp(){ return state.fbApp; },ROOT,AUTH_CONFIG,renderHeader};
 })();
