@@ -21,7 +21,11 @@
    • The database is locked: nothing can be read or written before sign-in.
      New people: an admin adds them in Calipoke Admin (an invite) — their profile is
      made on their first sign-in.
-   BUILD 2026-11-25a
+   • Guest: no account. The sign-in window has “Continue as guest”, which opens Fuggler Inventory
+     (its own guest password is asked there). A page that guests may open calls
+     CPAuth.init({ guestOk:true, onGuest:()=>{…} }) — then no sign-in window is shown to a visitor
+     who is not signed in; CPAuth.showSignIn() opens it on request.
+   BUILD 2026-12-02a
    ============================================================ */
 (function(){
   'use strict';
@@ -29,6 +33,7 @@
   const ROOT='packstation';
   const SDK='https://www.gstatic.com/firebasejs/11.6.1/';
   const ADMIN_URL='https://r-alib.github.io/calipoke-admin/';
+  const GUEST_URL='https://r-alib.github.io/calipokestation/fuggler-inventory.html';   // the only page a guest (no sign-in) can open
 
   const ROLES={admin:'Admin',wh_backend:'WH Backend',packer:'Packer',receiver:'Receiver',streamer:'Streamer',ls_backend:'LS Backend'};
   const ALL=Object.keys(ROLES);
@@ -36,7 +41,7 @@
   const ACCESS={
     station:{ admin:['admin'], guidebook:ALL, pickpack:['admin','wh_backend','packer','receiver'], shipment:['admin','wh_backend','receiver'], labels:['admin','wh_backend','receiver','ls_backend'],
       inventory:['admin','wh_backend','packer','receiver'], stockup:['admin','wh_backend'], analyzer:['admin'], supplier:['admin'], kpi:['admin'], streamer:['admin','streamer','ls_backend'],
-      plan:ALL, lessons:ALL, returns:['admin','wh_backend'], transfer:ALL, hub:ALL, cphinventory:ALL, orderprep:['admin'], whsurprise:['admin','wh_backend','streamer','ls_backend'] },
+      plan:ALL, lessons:ALL, returns:['admin','wh_backend'], transfer:ALL, hub:ALL, cphinventory:ALL, orderprep:['admin'], whsurprise:['admin','wh_backend','streamer','ls_backend'], fuggler:ALL },
     transfer:{ make:ALL, approve:['admin'], prepare:['admin','wh_backend','receiver'] },
     inventory:{ warehouse:['admin','wh_backend','packer','ls_backend'], stockroom:['admin','wh_backend','receiver','ls_backend'], gamearea:['admin','wh_backend','ls_backend'], tiktok1:['admin','wh_backend','streamer','ls_backend'], ebay:['admin','wh_backend','streamer','ls_backend'],
       whatnot:['admin','wh_backend','streamer','ls_backend'], singleslab:['admin','wh_backend','ls_backend'], cardshow:['admin','wh_backend','ls_backend'] },
@@ -65,6 +70,9 @@
   .cpa-menu .cpa-who b{color:#e8ecf3;display:block;font-size:14px}
   .cpa-menu button,.cpa-menu a{display:block;width:100%;text-align:left;background:none;border:0;color:#e8ecf3;padding:9px 10px;border-radius:8px;font:500 13.5px Inter,system-ui,sans-serif;cursor:pointer;text-decoration:none;box-sizing:border-box}
   .cpa-menu button:hover,.cpa-menu a:hover{background:#1a2235}
+  .cpa-or{display:flex;align-items:center;gap:10px;color:#5d6880;font-size:12px;margin:16px 0 0}.cpa-or:before,.cpa-or:after{content:'';flex:1;height:1px;background:#243049}
+  .cpa-guest{width:100%;margin-top:12px;background:none;color:#e8ecf3;border:1.5px solid #243049;border-radius:12px;padding:12px;font-size:14.5px;font-weight:600;cursor:pointer;font-family:inherit}
+  .cpa-guest:hover{border-color:#4fd18b}
   .cpa-denied{text-align:center;padding:40px 20px;color:#8b96ab}`;
 
   const state={app:'',user:null,ready:false,onReady:null,header:null,access:JSON.parse(JSON.stringify(ACCESS)),gate:null,fbApp:null,auth:null,db:null,profileRef:null,overridesLoaded:false};
@@ -91,7 +99,8 @@
       '<label>E-mail</label><input id="cpaEmail" type="email" autocomplete="username" placeholder="name@winstontcgllc.com">'+
       '<label>Password</label><input id="cpaPass" type="password" autocomplete="current-password" placeholder="••••••••">'+
       '<div class="cpa-err" id="cpaErr"></div><button class="cpa-btn" id="cpaGo">Sign in</button>'+
-      '<button class="cpa-link" id="cpaForgot">Forgot the password? Send me a reset link</button></div>';
+      '<button class="cpa-link" id="cpaForgot">Forgot the password? Send me a reset link</button>'+
+      (state.guestLink?'<div class="cpa-or"><span>or</span></div><button class="cpa-guest" id="cpaGuest">🧸 Continue as guest · Fuggler Inventory</button>':'')+'</div>';
     document.body.appendChild(g); state.gate=g;
     const err=m=>{ const e=g.querySelector('#cpaErr'); e.textContent=m; e.style.display=m?'block':'none'; };
     if(msg) err(msg);
@@ -100,6 +109,7 @@
       const b=g.querySelector('#cpaGo'); b.disabled=true; err('');
       try{ await state.auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL); await state.auth.signInWithEmailAndPassword(em,pw); try{ localStorage.setItem('cpa.lastEmail',em); }catch(e){} }
       catch(e){ b.disabled=false; err(friendly(e)); } };
+    { const gb=g.querySelector('#cpaGuest'); if(gb) gb.onclick=()=>{ if(state.guestOk){ hideGate(); if(state.onGuest) state.onGuest(); } else location.href=GUEST_URL; }; }
     g.querySelector('#cpaGo').onclick=go; g.querySelectorAll('input').forEach(i=>i.addEventListener('keydown',e=>{ if(e.key==='Enter') go(); }));
     g.querySelector('#cpaForgot').onclick=async()=>{ const em=g.querySelector('#cpaEmail').value.trim().toLowerCase(); if(!em){ err('Type your e-mail first'); return; } try{ await state.auth.sendPasswordResetEmail(em); err(''); alert('A reset link was sent to '+em+'. Open it, set a new password, then sign in here.'); }catch(e){ err(friendly(e)); } };
     setTimeout(()=>{ const f=g.querySelector(g.querySelector('#cpaEmail').value?'#cpaPass':'#cpaEmail'); if(f) f.focus(); },50);
@@ -135,7 +145,7 @@
     return p;
   }
   async function onAuth(fbUser){
-    if(!fbUser){ state.user=null; renderHeader(); showGate(); return; }
+    if(!fbUser){ state.user=null; renderHeader(); if(state.guestOk&&!state.wantSignIn){ hideGate(); if(state.onGuest) state.onGuest(); return; } showGate(); return; }
     let p=null; try{ p=await loadProfile(fbUser); }catch(e){ const pd=/permission/i.test(String(e&&(e.code||e.message)||e)); if(!pd){ showGate('Could not read your profile: '+(e.message||e)); return; } p=null; }
     if(!p){ await state.auth.signOut(); showGate('This e-mail has no Calipoke profile yet — ask an admin to add you in Calipoke Admin.'); return; }
     if(p.active===false){ await state.auth.signOut(); showGate('This account is disabled. Ask an admin.'); return; }
@@ -147,7 +157,7 @@
     else { log('sign_in',{text:'switched user in '+state.app}); if(state.onSwitch) state.onSwitch(state.user); else location.reload(); }
   }
   async function signOut(){ try{ await log('sign_out',{text:'signed out of '+state.app}); }catch(e){} await state.auth.signOut(); location.reload(); }
-  async function switchUser(){ try{ await log('sign_out',{text:'switch user in '+state.app}); }catch(e){} await state.auth.signOut(); /* onAuth(null) shows the gate; the app reloads after the next sign-in */ state.onSwitch=()=>location.reload(); }
+  async function switchUser(){ try{ await log('sign_out',{text:'switch user in '+state.app}); }catch(e){} state.wantSignIn=true; await state.auth.signOut(); /* onAuth(null) shows the gate; the app reloads after the next sign-in */ state.onSwitch=()=>location.reload(); }
 
   /* ---------- access ---------- */
   function can(feature,app){ const u=state.user; if(!u) return false; if(u.role==='admin') return true; const m=state.access[app||state.app]||{}; const list=m[feature]; if(!list) return true; return list.includes(u.role); }
@@ -161,6 +171,7 @@
 
   /* ---------- init ---------- */
   async function init(opts){ opts=opts||{}; state.app=opts.app||'app'; state.onReady=opts.onReady||null; state.onSwitch=opts.onSwitch||null; state.header=opts.header||null;
+    state.guestOk=!!opts.guestOk; state.onGuest=opts.onGuest||null; state.guestLink=opts.guestLink!==false;
     await ensureSdk(); state.fbApp=fbAppFor(AUTH_CONFIG); state.auth=state.fbApp.auth(); state.db=state.fbApp.database();
     state.auth.onAuthStateChanged(onAuth);
   }
@@ -168,5 +179,6 @@
 
   async function idToken(force){ const u=state.auth&&state.auth.currentUser; if(!u) throw new Error('not signed in'); return u.getIdToken(!!force); }
   async function rest(path){ return AUTH_CONFIG.databaseURL+'/'+String(path).replace(/^\/+/,'')+'.json?auth='+encodeURIComponent(await idToken()); }
-  window.CPAuth={init,idToken,rest,INV:ROOT+'/inv',emailKey,can,log,signOut,switchUser,denied,ROLES,ACCESS,get user(){ return state.user; },get isAdmin(){ return !!state.user&&state.user.role==='admin'; },get db(){ return state.db; },get auth(){ return state.auth; },get fbApp(){ return state.fbApp; },ROOT,AUTH_CONFIG,renderHeader};
+  function showSignIn(){ state.wantSignIn=true; showGate(); }
+  window.CPAuth={init,showSignIn,GUEST_URL,idToken,rest,INV:ROOT+'/inv',emailKey,can,log,signOut,switchUser,denied,ROLES,ACCESS,get user(){ return state.user; },get isAdmin(){ return !!state.user&&state.user.role==='admin'; },get db(){ return state.db; },get auth(){ return state.auth; },get fbApp(){ return state.fbApp; },ROOT,AUTH_CONFIG,renderHeader};
 })();
